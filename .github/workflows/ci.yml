@@ -1,0 +1,110 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install shell formatter
+        run: |
+          go install mvdan.cc/sh/v3/cmd/shfmt@v3.14.1
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Check installer
+        run: |
+          shellcheck install.sh tests/install.sh
+          shfmt -d install.sh tests/install.sh
+          bash tests/install.sh
+      - name: Check workflows
+        run: |
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          "$(go env GOPATH)/bin/actionlint"
+      - uses: jolars/panache-action@v1
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+      - run: npx --yes versionary@1.6.0 verify
+
+  test-action:
+    name: Install on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./
+      - name: Compare the installed CLI with the project's package
+        run: |
+          expected=$(nix eval --impure --raw --expr '
+            let lock = builtins.fromJSON (builtins.readFile ./devenv.lock);
+            in (import (builtins.fetchTree lock.nodes.nixpkgs.locked) {}).devenv.outPath
+          ')
+          test "$(command -v devenv)" = "$expected/bin/devenv"
+
+  test-bootstrap:
+    name: Install before the first lockfile
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          mkdir example
+          cp devenv.yaml example/
+          echo '{}' > example/devenv.nix
+      - uses: ./
+        with:
+          working-directory: example
+      - run: |
+          devenv update
+          test -s devenv.lock
+        working-directory: example
+
+  all-tests-passed:
+    name: All tests passed
+    if: always()
+    needs: [lint, test-action, test-bootstrap]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check previous jobs
+        env:
+          PASSED: ${{ needs.lint.result == 'success' && needs.test-action.result == 'success' && needs.test-bootstrap.result == 'success' }}
+        run: test "$PASSED" = true
+
+  versionary:
+    name: Versionary
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: all-tests-passed
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    env:
+      RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          token: ${{ secrets.RELEASE_TOKEN || github.token }}
+      - uses: jolars/versionary@v1
+        if: env.RELEASE_TOKEN != ''
+        with:
+          token: ${{ secrets.RELEASE_TOKEN }}
+      - name: Report pending release configuration
+        if: env.RELEASE_TOKEN == ''
+        run: echo '::notice::Set the RELEASE_TOKEN repository secret to enable Versionary releases.'

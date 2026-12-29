@@ -1,0 +1,35 @@
+name: Setup devenv
+description: Install Nix and the devenv CLI from the project's locked inputs.
+author: Johan Larsson
+
+branding:
+  icon: terminal
+  color: green
+
+inputs:
+  working-directory:
+    description: Directory containing devenv.lock or devenv.yaml.
+    default: "."
+  input:
+    description: GitHub input in devenv.lock that provides the devenv package.
+    default: nixpkgs
+  github-token:
+    description: GitHub token for fetching Nix inputs.
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - uses: cachix/install-nix-action@v32
+      with:
+        github_access_token: ${{ inputs.github-token }}
+        extra_nix_config: |
+          extra-substituters = https://devenv.cachix.org
+          extra-trusted-public-keys = devenv.cachix.org-1:w1cLUi8dv3hnoSPGAuibQv+f9TZLr6cv/Hm9XgU50cw=
+
+    - name: Install devenv
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        DEVENV_INPUT: ${{ inputs.input }}
+      run: bash "$GITHUB_ACTION_PATH/install.sh"
